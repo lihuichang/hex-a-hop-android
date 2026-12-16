@@ -1,0 +1,180 @@
+plugins {
+    id 'com.android.application'
+}
+
+/* Release signing is configured from user environment variables so that no
+   password is ever stored in the repository:
+     SIGN_KEY_FILE  - path to the .jks / .keystore
+     SIGN_KEY_ALIAS - key alias
+     SIGN_KEY_PWD   - key password (also used as store password unless
+                      SIGN_STORE_PWD is set) */
+def signKeyFile = System.getenv('SIGN_KEY_FILE')
+def signKeyAlias = System.getenv('SIGN_KEY_ALIAS')
+def signKeyPwd = System.getenv('SIGN_KEY_PWD')
+def signStorePwd = System.getenv('SIGN_STORE_PWD') ?: signKeyPwd
+def canSignRelease = signKeyFile && signKeyAlias && signKeyPwd
+
+android {
+    namespace 'org.hexahop'
+    compileSdk 36
+    ndkVersion '28.0.13004108'
+
+    defaultConfig {
+        applicationId "com.github.lihuichang.hexahop"
+        minSdk 21
+        targetSdk 36
+        versionCode 2
+        versionName "1.1.0"
+
+        externalNativeBuild {
+            cmake {
+                arguments "-DANDROID_STL=c++_static"
+                abiFilters 'arm64-v8a'
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path 'src/main/jni/CMakeLists.txt'
+            version '3.22.1'
+        }
+    }
+
+    signingConfigs {
+        release {
+            if (canSignRelease) {
+                storeFile file(signKeyFile)
+                storePassword signStorePwd
+                keyAlias signKeyAlias
+                keyPassword signKeyPwd
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            if (canSignRelease) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging true
+        }
+    }
+
+    lint {
+        abortOnError false
+    }
+}
+
+import java.security.MessageDigest
+import java.net.URL
+
+// ========= SDL 依赖配置区 =========
+def sdlCommit = "c98c4fbff6d8f3016a3ce6685bf8f43433c3efcc"
+def sdlExpectedSha256 = "516e788f6bcd74247aa392d656b1ef89b8a416dd66549ac6825993ac9b1068fa"
+def sdlZipName = "SDL2-${sdlCommit.take(8)}.zip"
+def sdlDownloadUrl = "https://github.com/libsdl-org/SDL/archive/${sdlCommit}.zip"
+
+// 固定目录
+def thirdPartyDir = new File("${rootProject.projectDir}", "third_party")
+def sdlExtractRoot = new File(thirdPartyDir, "SDL2")
+def sdlZipFile = new File(sdlExtractRoot, sdlZipName)
+def sdlRealSrcDir = new File(sdlExtractRoot, "SDL-${sdlCommit}")
+
+android.defaultConfig.externalNativeBuild.cmake.arguments.add("-DSDL2_SRC=${sdlRealSrcDir.absolutePath}")
+
+def sha256(File f) {
+    def md = MessageDigest.getInstance("SHA-256")
+    f.withInputStream { stream ->
+        byte[] buf = new byte[8192]
+        int len
+        while ((len = stream.read(buf)) > 0) {
+            md.update(buf, 0, len)
+        }
+    }
+    return md.digest().collect { String.format("%02x", it) }.join()
+}
+
+def ensureSdl = tasks.register("ensureSDL") {
+    // 把目录/zip作为输出，方便增量判断（可选）
+    outputs.dir sdlRealSrcDir
+    doLast {
+        // 1. 目录已经完整存在 → 什么都不做
+        if (sdlRealSrcDir.exists() && new File(sdlRealSrcDir, "CMakeLists.txt").exists()) {
+            println("[SDL] Pass to CMake SDL2_SRC = ${sdlRealSrcDir.absolutePath}")
+            return
+        }
+
+        sdlExtractRoot.mkdirs()
+
+        // 2. 检查 zip 是否存在且校验通过
+        boolean needDownload = true
+        if (sdlZipFile.exists()) {
+            def actual = sha256(sdlZipFile)
+            if (actual == sdlExpectedSha256) {
+                println("[SDL] zip exists and sha256 OK, skip download")
+                needDownload = false
+            } else {
+                println("[SDL] zip sha256 mismatch, deleting: ${actual}")
+                sdlZipFile.delete()
+            }
+        }
+
+        // 3. 需要则下载
+        if (needDownload) {
+            println("[SDL] downloading: ${sdlDownloadUrl}")
+            // 先下到 .part，避免半截文件被当成完整 zip
+            def partFile = new File(thirdPartyDir, sdlZipName + ".part")
+            if (partFile.exists()) partFile.delete()
+            new URL(sdlDownloadUrl).openStream().withStream { InputStream inp ->
+                partFile.withOutputStream { OutputStream outp ->
+                    byte[] buf = new byte[8192]
+                    int n
+                    while ((n = inp.read(buf)) != -1) outp.write(buf, 0, n)
+                }
+            }
+            // 下载后校验
+            def actual = sha256(partFile)
+            if (actual != sdlExpectedSha256) {
+                partFile.delete()
+                throw new GradleException("SDL2 checksum mismatch after download!\nexpected: ${sdlExpectedSha256}\ngot: ${actual}")
+            }
+            if (sdlZipFile.exists()) sdlZipFile.delete()
+            partFile.renameTo(sdlZipFile)
+            println("[SDL] download + sha256 OK")
+        }
+
+        // 4. 解压（解压前清掉旧目录，避免残留）
+        if (sdlRealSrcDir.exists()) {
+            sdlRealSrcDir.deleteDir()
+        }
+        copy {
+            from zipTree(sdlZipFile)
+            into sdlExtractRoot
+        }
+        if (!new File(sdlRealSrcDir, "CMakeLists.txt").exists()) {
+            throw new GradleException("SDL2 extract failed, CMakeLists.txt not found in ${sdlRealSrcDir}")
+        }
+        println("[SDL] extracted to: ${sdlRealSrcDir.absolutePath}")
+    }
+}
+
+// 确保 native 编译前完成
+tasks.matching { it.name.startsWith("externalNativeBuild") }.configureEach {
+    dependsOn ensureSdl
+}
+tasks.named("preBuild").configure {
+    dependsOn ensureSdl
+}

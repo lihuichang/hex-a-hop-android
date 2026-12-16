@@ -1,0 +1,32 @@
+# Gradle / Android build output
+.gradle/
+build/
+app/build/
+app/.cxx/
+.cxx/
+.externalNativeBuild/
+captures/
+
+# Local machine configuration
+local.properties
+cross-compile.sh
+
+# Signing material (passwords come from SIGN_* environment variables)
+*.jks
+*.keystore
+*.p12
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# Scratch space
+build_tmp/
+
+# Built packages
+*.apk
+*.aab
+
+# SDL自动下载解压产物
+third_party/SDL2/
